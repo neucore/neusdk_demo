@@ -158,6 +158,34 @@ public class MyInstaller implements NeulinkConst {
          */
         extConfig.setProperty(ConfigContext.MQTT_QOS,"1");
         /**
+         * 设置自动重连
+         */
+        extConfig.setProperty(ConfigContext.AUTO_RECONNECT,"true");
+        /**
+         * 最大延时时间
+         */
+        extConfig.setProperty(ConfigContext.MAX_RECONNECT_DELAY,"30000");
+        /**
+         * 设置不清除回话session 可收到服务器之前发出的推送消息
+         */
+        extConfig.setProperty(ConfigContext.CLEAN_SESSION,"true");
+        /**
+         * 过期间隔（秒）
+         */
+        extConfig.setProperty(ConfigContext.SESSION_EXPIRY_INTERVAL,"0L");
+        /**
+         * 心跳包默认的发送间隔
+         */
+        extConfig.setProperty(ConfigContext.KEEP_ALIVE_INTERVAL,"60");
+        /**
+         * 连接超时
+         */
+        extConfig.setProperty(ConfigContext.CONNECT_TIMEOUT,"30");
+        /**
+         * 执行超时
+         */
+        extConfig.setProperty(ConfigContext.EXECUTOR_SERVICE_TIMEOUT,"1");
+        /**
          * 设备类型：根据APK功能决定进行配置【必须】
          * 设备类型【0:客流机；1:智能门禁；2:刷卡器；3:门磁；4:智能网关；5:智能中控;6:展示设备;7:人脸IPC;8:控制面板;9:车辆IPC  14:相框-Android;15:相框-Lunix】
          */

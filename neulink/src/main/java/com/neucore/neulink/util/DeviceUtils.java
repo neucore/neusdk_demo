@@ -43,15 +43,68 @@ import cn.hutool.core.util.ObjectUtil;
 import cn.hutool.core.util.StrUtil;
 
 /**
+ * 设备工具类 —— 路径 / 硬件信息 / 网络信息。
+ *
+ * <h3>路径体系</h3>
+ * 所有路径都从一个"根"开始，根的选择逻辑：
+ * <ol>
+ *   <li>先检查 SD 卡是否挂载（{@link Environment#getExternalStorageState()}）。
+ *   <li>SD 卡挂载 → 根 = {@link Environment#getExternalStorageDirectory()}
+ *       （Android 4.0+ 返回 {@code /storage/emulated/0}，旧系统别名 {@code /storage/sdcard0}）。
+ *   <li>SD 卡未挂载 / 无 SD 卡 → 根 = {@link Context#getCacheDir()}
+ *       即 {@code /data/data/<package>/cache}。
+ *   <li>Android 10+ Scoped Storage 下根目录探测不可写时，自动回退到 {@code context.getCacheDir()}。
+ * </ol>
+ *
+ * 根目录确定后，再拼一个固定子目录 {@code neucore}，最后由各路径方法再拼一层：
+ *
+ * <pre>
+ *   getNeucore / getFilesDir / getExternalFilesDir / getCacheDir / getExternalCacheDir
+ *       → {root}/neucore/
+ *   getConfigPath   → {root}/neucore/config/
+ *   getDBPath       → {root}/neucore/databases/
+ *   getLogPath      → {root}/neucore/logs/
+ *   getTmpPath      → {root}/neucore/temp/
+ * </pre>
+ *
+ * 其中 {@code getFilesPath} 走 DISK_TYPE 时返回 {root}/neucore/（files 存储），
+ * 走 SDCARD_TYPE 时返回 {root}/neucore/（外部存储）。
+ *
+ * <h3>存储类型</h3>
+ * 由 {@link #getStoreType()} 决定，只看 SD 卡是否挂载：
+ * <ul>
+ *   <li>{@link #SDCARD_TYPE} = 0 — SD 卡已挂载，路径走 {@code /storage/.../neucore}
+ *   <li>{@link #DISK_TYPE}   = 1 — SD 卡未挂载，路径走 {@code /data/data/<pkg>/cache}
+ * </ul>
+ *
+ * <h3>设备 ID 生成优先级</h3>
+ * {@link #getDeviceId(Context)}：
+ * <ol>
+ *   <li>CPU Serial（{@code cat /proc/cpuinfo} 里的 Serial 字段）
+ *   <li>有线网卡 MAC（{@link #getMacAddress()}）
+ *   <li>Wi-Fi 网卡 MAC（同上）
+ *   <li>{@link Settings.Secure#ANDROID_ID}
+ * </ol>
  *
  * @author Jeff 2013-11-23
  */
 public class DeviceUtils implements NeulinkConst{
 
 	private static String TAG = TAG_PREFIX+"DeviceUtils";
-	public static final int SDCARD_TYPE = 0;			//当前的日志记录类型为存储在SD卡下面
-	public static final int DISK_TYPE = 1;			//当前的日志记录类型为存储在磁盘中
 
+	/** SD 卡已挂载，路径走 {@code Environment.getExternalStorageDirectory()/neucore} */
+	public static final int SDCARD_TYPE = 0;
+	/** SD 卡未挂载，路径走 {@code context.getCacheDir()/neucore} */
+	public static final int DISK_TYPE = 1;
+
+	/**
+	 * 路径根 —— 选择 SD 卡外部存储 或 应用私有缓存。
+	 * <p>
+	 * Android 4.0+：SD 卡挂载时 = {@code /storage/emulated/0}（旧系统别名 {@code /storage/sdcard0}）；
+	 * 未挂载时 = {@code /data/data/<package>/cache}。
+	 * <p>
+	 * Android 10+ Scoped Storage：顶层目录不可创建时自动回退到 {@code context.getCacheDir()}。
+	 */
 	private static String getFileRoot(Context context) {
 		File root = null;
 		String path = null;
@@ -61,6 +114,8 @@ public class DeviceUtils implements NeulinkConst{
 					.equals(Environment.MEDIA_MOUNTED);
 		}
 		int type = getStoreType();
+		NeuLogUtils.iTag(TAG, "getFileRoot: storeType=" + (type == SDCARD_TYPE ? "SDCARD_TYPE" : "DISK_TYPE")
+				+ ", sdCardExist=" + sdCardExist);
 		if (type == SDCARD_TYPE|| sdCardExist) {
 			root = Environment.getExternalStorageDirectory();
 			path = root.toString();
@@ -73,6 +128,7 @@ public class DeviceUtils implements NeulinkConst{
 			//探测不可写时回退应用私有缓存目录，保证config/logs/db/crash均可写
 			File probe = new File(path, "neucore");
 			if (!probe.exists() && !probe.mkdirs()) {
+				NeuLogUtils.wTag(TAG, "getFileRoot: SD 卡不可写, 回退到 context.getCacheDir()");
 				root = context.getCacheDir();
 				path = root.toString();
 			}
@@ -81,9 +137,15 @@ public class DeviceUtils implements NeulinkConst{
 			root = context.getCacheDir();
 			path = root.toString();
 		}
+		NeuLogUtils.iTag(TAG, "getFileRoot: " + path);
 		return path;
 	}
 
+	/**
+	 * 项目统一根目录 —— {root}/neucore/
+	 * <p>
+	 * 内部方法，其他公开路径方法最终都落到这里再拼子目录。
+	 */
 	public static String getNeucore(Context context){
 		String rootPath = getFileRoot(context);
 
@@ -96,42 +158,77 @@ public class DeviceUtils implements NeulinkConst{
 		return path;
 	}
 
+	/** 创建子目录并返回绝对路径，已存在则直接返回。 */
 	private static String mkidrs(String path,String sub){
 		File file = new File(path, sub);
 		file.mkdirs();
 		return file.getAbsolutePath();
 	}
 
+	/**
+	 * 外部存储根目录（{root}/neucore/）。
+	 * <p>
+	 * 同名覆盖 {@link Context#getExternalFilesDirs}，
+	 * 实际返回的是 {root}/neucore，其中 root 根据 SD 卡挂载状态决定。
+	 */
 	public static String getExternalFilesDir(Context context){
 		return getNeucore(context);
 	}
 
+	/**
+	 * 应用私有 files 根目录（{root}/neucore/）。
+	 * <p>
+	 * 同名覆盖 {@link Context#getFilesDir}，
+	 * 实际返回的是 {root}/neucore，不区分 files / external。
+	 */
 	public static String getFilesDir(Context context){
 		return getNeucore(context);
 	}
 
+	/**
+	 * 外部缓存根目录（{root}/neucore/）。
+	 * <p>
+	 * 同名覆盖 {@link Context#getExternalCacheDir}，
+	 * 实际返回 {root}/neucore。
+	 */
 	public static String getExternalCacheDir(Context context){
 		return getNeucore(context);
 	}
 
+	/**
+	 * 应用私有 cache 根目录（{root}/neucore/）。
+	 * <p>
+	 * 同名覆盖 {@link Context#getCacheDir}，
+	 * 实际返回 {root}/neucore。
+	 */
 	public static String getCacheDir(Context context){
 		return getNeucore(context);
 	}
 
+	/**
+	 * files 存储根 —— 非 SD 卡走 files，SD 卡走 external。
+	 * <p>
+	 * 两种分支最终路径一致（都是 {root}/neucore/），
+	 * 但调用者表达上区分了"files 语义"和"external 语义"。
+	 */
 	private static String getFilesPath(Context context){
 		int type = getStoreType();
-		String path = null;
 		if(type== DISK_TYPE){
+			// /data/data/<pkg>/files 下 neucore 目录
 			return getFilesDir(context);
 		}
-		else{
-			return getExternalFilesDir(context);
-		}
+		// /storage/sdcard0 下 neucore 目录
+		return getExternalFilesDir(context);
 	}
 
+	/**
+	 * cache 存储根 —— 非 SD 卡走 cache，SD 卡走 externalCache。
+	 * <p>
+	 * 用于临时文件、日志等可丢弃数据。
+	 */
 	private static String getCachePath(Context context){
 		int type = getStoreType();
-		String path = null;
+		String path;
 		if(type== DISK_TYPE){
 			path = getCacheDir(context);
 		}
@@ -142,21 +239,32 @@ public class DeviceUtils implements NeulinkConst{
 		return path;
 	}
 
+	/** 临时目录 —— {root}/neucore/temp/，可被清理。 */
 	public static String getTmpPath(Context context){
 		String path = getCachePath(context);
 		return mkidrs(path,"temp");
 	}
 
+	/** 日志目录 —— {root}/neucore/logs/。 */
 	public static String getLogPath(Context context){
 		String path = getCachePath(context);
 		return mkidrs(path,"logs");
 	}
 
+	/** SQLite 数据库目录 —— {root}/neucore/databases/。 */
 	public static String getDBPath(Context context){
 		String path = getFilesPath(context);
 		return mkidrs(path,"databases");
 	}
 
+	/**
+	 * 配置文件目录 —— {root}/neucore/config/。
+	 * <p>
+	 * 使用示例：读 TLS CA 证书
+	 * <pre>
+	 *   File caFile = new File(DeviceUtils.getConfigPath(ctx), "ca.pem");
+	 * </pre>
+	 */
 	public static String getConfigPath(Context context){
 		String path = getFilesPath(context);
 		return mkidrs(path,"config");
